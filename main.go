@@ -411,6 +411,7 @@ func startWebServer(port string, protocolType string, longTime bool) {
 		return func(c *gin.Context) {
 			c.Writer.Header().Set("Server", "SamWaf TestServer")
 			c.Writer.Header().Set("X-Powered-By", "Net")
+			c.Writer.Header().Set("SamTestHeader", "asdfadf")
 			c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
 			c.Writer.Header().Set("Access-Control-Allow-Methods", "*")
 			c.Writer.Header().Set("Access-Control-Allow-Headers", "*")
