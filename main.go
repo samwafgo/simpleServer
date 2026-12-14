@@ -1008,6 +1008,47 @@ func startWebServer(port string, protocolType string, longTime bool) {
 		c.Writer.Header().Set("Retry-After", "60")
 		c.JSON(429, gin.H{"error": "请求过多", "message": "这是一个测试用的429错误", "code": 429})
 	})
+	// 301/302 重定向死循环测试路由（模拟 ERR_TOO_MANY_REDIRECTS）
+	// 默认 301，可通过 ?code=302 切换为 302
+	r.GET("/redirect_loop", func(c *gin.Context) {
+		code := http.StatusMovedPermanently
+		if c.Query("code") == "302" {
+			code = http.StatusFound
+		}
+		scheme := "http"
+		if proto := strings.ToLower(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto"))); proto == "https" {
+			scheme = "https"
+		} else if c.Request.TLS != nil {
+			scheme = "https"
+		}
+		target := fmt.Sprintf("%s://%s%s", scheme, c.Request.Host, c.Request.URL.RequestURI())
+		fmt.Printf("[/redirect_loop] %d -> %s\n", code, target)
+		http.Redirect(c.Writer, c.Request, target, code)
+	})
+	// 客户端提前断开测试路由（配合浏览器点停止或 curl -m 2 触发 SamWaf 499 Client Closed Request）
+	// 默认挂起 30 秒不返回响应头，可通过 ?seconds=N 自定义
+	r.GET("/client_close", func(c *gin.Context) {
+		seconds := 30
+		if s := c.Query("seconds"); s != "" {
+			if v, err := strconv.Atoi(s); err == nil && v > 0 {
+				if v > 300 {
+					v = 300
+				}
+				seconds = v
+			}
+		}
+		fmt.Printf("[/client_close] 挂起等待客户端断开（最长 %d 秒）...\n", seconds)
+		select {
+		case <-c.Request.Context().Done():
+			fmt.Printf("[/client_close] 客户端已主动断开: %v\n", c.Request.Context().Err())
+			return
+		case <-time.After(time.Duration(seconds) * time.Second):
+			c.JSON(200, gin.H{"message": "客户端未在等待窗口内断开", "waitedSeconds": seconds})
+		}
+	})
+
+	// 回源 SNI 实测回显路由（返回后端实际收到的 TLS SNI、选用证书 CN 与 HTTP Host）
+	registerSNIEchoRoute(r, protocolType == "https-sni")
 
 	// 加载 routes.json 动态路由（文件不存在则跳过，不影响内置路由）
 	currentDir, _ := os.Getwd()
@@ -1029,7 +1070,17 @@ func startWebServer(port string, protocolType string, longTime bool) {
 	if _, _, err := net.SplitHostPort(port); err == nil {
 		addr = port
 	}
-	err := r.Run(addr)
+	var err error
+	if protocolType == "https" || protocolType == "https-sni" {
+		requireSNI := protocolType == "https-sni"
+		if requireSNI {
+			fmt.Printf("  [HTTPS-SNI] 已开启 Require SNI 强校验（模拟 Windows IIS，无 SNI 将拒绝握手）\n")
+		}
+		fmt.Printf("  [HTTPS-SNI] 验收接口: https://127.0.0.1:%s/sni_echo\n", port)
+		err = serveHTTPSWithSNI(addr, r, requireSNI)
+	} else {
+		err = r.Run(addr)
+	}
 	if err != nil {
 		fmt.Printf("服务器在端口 %s 启动失败: %v\n", port, err)
 	}
@@ -1052,7 +1103,7 @@ func main() {
 	// 从命令行参数获取端口号
 	if len(os.Args) < 2 {
 		fmt.Println("请提供一个或多个端口号")
-		fmt.Println("用法: ./simpleServer [端口号...] [longtime(可选)] [协议类型(可选,http/ws/tcp/udp,默认http)]")
+		fmt.Println("用法: ./simpleServer [端口号...] [longtime(可选)] [协议类型(可选,http/https/https-sni/ws/tcp/udp,默认http)]")
 		return
 	}
 
@@ -1060,7 +1111,7 @@ func main() {
 	args := os.Args[1:]
 	protocolType := "http" // 默认为HTTP协议
 
-	if len(args) > 0 && (args[len(args)-1] == "http" || args[len(args)-1] == "ws" || args[len(args)-1] == "tcp" || args[len(args)-1] == "udp") {
+	if len(args) > 0 && (args[len(args)-1] == "http" || args[len(args)-1] == "https" || args[len(args)-1] == "https-sni" || args[len(args)-1] == "ws" || args[len(args)-1] == "tcp" || args[len(args)-1] == "udp") {
 		protocolType = args[len(args)-1]
 		args = args[:len(args)-1] // 移除协议类型参数
 	}
