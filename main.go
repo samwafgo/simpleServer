@@ -1103,7 +1103,11 @@ func main() {
 	// 从命令行参数获取端口号
 	if len(os.Args) < 2 {
 		fmt.Println("请提供一个或多个端口号")
-		fmt.Println("用法: ./simpleServer [端口号...] [longtime(可选)] [协议类型(可选,http/https/https-sni/ws/tcp/udp,默认http)]")
+		fmt.Println("用法: ./simpleServer [端口号...] [longtime(可选)] [协议类型(可选,http/https/https-sni/ws/tcp/udp/grpc/grpcs/grpc-test,默认http)]")
+		fmt.Println("gRPC 验收示例:")
+		fmt.Println("  ./simpleServer 50051 grpc                         # 启动明文 h2c gRPC 双向流源站")
+		fmt.Println("  ./simpleServer 50052 grpcs                        # 启动 TLS HTTP/2 gRPCS 双向流源站")
+		fmt.Println("  ./simpleServer https://127.0.0.1:9443 grpc-test   # 一键验收 SamWaf gRPC 双向流透传")
 		return
 	}
 
@@ -1111,9 +1115,19 @@ func main() {
 	args := os.Args[1:]
 	protocolType := "http" // 默认为HTTP协议
 
-	if len(args) > 0 && (args[len(args)-1] == "http" || args[len(args)-1] == "https" || args[len(args)-1] == "https-sni" || args[len(args)-1] == "ws" || args[len(args)-1] == "tcp" || args[len(args)-1] == "udp") {
+	if len(args) > 0 && (args[len(args)-1] == "http" || args[len(args)-1] == "https" || args[len(args)-1] == "https-sni" || args[len(args)-1] == "ws" || args[len(args)-1] == "tcp" || args[len(args)-1] == "udp" || args[len(args)-1] == "grpc" || args[len(args)-1] == "grpcs" || args[len(args)-1] == "grpc-test") {
 		protocolType = args[len(args)-1]
 		args = args[:len(args)-1] // 移除协议类型参数
+	}
+
+	// 一键客户端验收模式：直接指向 SamWaf 或 gRPC 源站地址执行 Unary + 双向流 + 伪造头对照
+	if protocolType == "grpc-test" {
+		target := "https://127.0.0.1:9443"
+		if len(args) > 0 {
+			target = args[0]
+		}
+		runGRPCTestClient(target)
+		return
 	}
 
 	// 提前扫描参数，检测 longtime 标志并剔除出端口列表（避免竞态条件）
@@ -1158,6 +1172,10 @@ func main() {
 				startTCPServer(port)
 			case "udp":
 				startUDPServer(port)
+			case "grpc":
+				startGRPCServer(port, false)
+			case "grpcs":
+				startGRPCServer(port, true)
 			default: // http 和 ws
 				startWebServer(port, protocolType, longTime)
 			}
